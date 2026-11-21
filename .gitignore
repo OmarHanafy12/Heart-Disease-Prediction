@@ -1,0 +1,39 @@
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Environment variables & credentials
+.env
+.env.*
+!.env.example
+kaggle.json
+
+# Data (track empty directory structure, ignore data files)
+data/*
+!data/raw/
+data/raw/*
+!data/raw/.gitkeep
+!data/processed/
+data/processed/*
+!data/processed/.gitkeep
+*.csv
+*.zip
+
+# Model artifacts
+models/*.pkl
+models/*.joblib
+models/*.onnx
+
+# Python caches & testing
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Jupyter & OS
+.ipynb_checkpoints/
+.DS_Store
