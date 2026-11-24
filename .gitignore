@@ -37,3 +37,6 @@ __pycache__/
 # Jupyter & OS
 .ipynb_checkpoints/
 .DS_Store
+
+# Agent instructions
+AGENTS.md
