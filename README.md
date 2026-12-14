@@ -1,5 +1,7 @@
 # Heart Disease Risk Screener & Analytics Dashboard
 
+**Live Demo:** [https://heart-disease-prediction-omar.streamlit.app/](https://heart-disease-prediction-omar.streamlit.app/)
+
 An end-to-end clinical heart disease classification pipeline and 4-view **Streamlit** web application built on the 918-patient UCI Heart Disease dataset (`11` clinical predictors + binary `HeartDisease` target).
 
 ## Key Highlights
