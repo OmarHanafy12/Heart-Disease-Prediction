@@ -9,7 +9,7 @@ env/
 !.env.example
 kaggle.json
 
-# Data (track empty directory structure, ignore data files)
+# Data (track empty directory structure, ignore raw data, allow reproducible processed splits for cloud deploy)
 data/*
 !data/raw/
 data/raw/*
@@ -18,11 +18,16 @@ data/raw/*
 data/processed/*
 !data/processed/.gitkeep
 *.csv
+!data/processed/train.csv
+!data/processed/test.csv
+!data/processed/cv_folds.csv
 *.zip
 
-# Model artifacts
+# Model artifacts (allow production XGBoost bundle & CV benchmark JSON for cloud deploy)
 models/*.pkl
 models/*.joblib
+!models/xgboost_pipeline.joblib
+!models/cv_benchmark.json
 models/*.onnx
 
 # Python caches & testing

@@ -13,11 +13,12 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.data import load_processed_data
+from src.data import load_processed_data, split_and_save_data
 from src.features import build_preprocessor
 from src.train import (
     EMeansClassifier,
     KMeansClassifier,
+    export_cv_benchmark,
     rank_experiments,
     run_cv_experiment,
 )
@@ -118,6 +119,26 @@ def test_kmeans_and_emeans_classifiers():
     )
     ranked = rank_experiments([m_km, m_em])
     assert set(ranked.index) == {"ToyKMeans", "ToyEMeans"}
+
+
+def test_export_cv_benchmark_roundtrip(tmp_path: Path):
+    import json
+
+    X, y = _make_toy_xy(80)
+    full_df = X.copy()
+    full_df["HeartDisease"] = y
+    data_dir = tmp_path / "processed"
+    train_df, _, _ = split_and_save_data(full_df, n_splits=4, output_dir=data_dir)
+    out_json = tmp_path / "cv_benchmark.json"
+
+    payload = export_cv_benchmark(data_dir=data_dir, output_path=out_json)
+    assert out_json.exists()
+    loaded = json.loads(out_json.read_text(encoding="utf-8"))
+    assert loaded["n_train"] == len(train_df)
+    assert len(loaded["leaderboard"]) == 9
+    assert len(loaded["imputer_ablation"]) == 3
+    assert len(loaded["xgb_oof_prob"]) == len(train_df)
+    assert all(0.0 <= p <= 1.0 for p in loaded["xgb_oof_prob"])
 
 
 def run_demo(show_plots: bool = True):

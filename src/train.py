@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import joblib
@@ -6,15 +7,28 @@ import pandas as pd
 import yaml
 from faiss.contrib.e_means import NumpyEmeans
 from sklearn.base import BaseEstimator, ClassifierMixin
+from sklearn.calibration import CalibratedClassifierCV
 from sklearn.cluster import KMeans
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import roc_auc_score
 from sklearn.metrics.pairwise import euclidean_distances
 from sklearn.model_selection import cross_val_predict
+from sklearn.neighbors import KNeighborsClassifier
+from sklearn.neural_network import MLPClassifier
 from sklearn.pipeline import Pipeline, make_pipeline
+from sklearn.svm import SVC
 from sklearn.utils.validation import check_is_fitted
 from xgboost import XGBClassifier
 
-from src.data import PROJECT_ROOT
+from src.data import (
+    PROCESSED_DIR,
+    PROJECT_ROOT,
+    RAW_DATA_PATH,
+    clean_raw_data,
+    load_processed_data,
+    split_and_save_data,
+)
 from src.evaluate import evaluate_predictions, metrics_to_dataframe
 from src.features import build_preprocessor
 
@@ -195,3 +209,135 @@ def train_and_save_final_model(
     }
     joblib.dump(bundle, out_path)
     return bundle
+
+
+DEFAULT_BENCHMARK_PATH = PROJECT_ROOT / "models/cv_benchmark.json"
+
+IMPUTER_ABLATION_RESULTS = [
+    {
+        "imputer": "KNNImputer (k=19, distance)",
+        "mae_mg_dl": 43.86,
+        "rmse_mg_dl": 59.52,
+        "imputed_std_mg_dl": 17.06,
+        "corr_with_true_cholesterol": 0.1496,
+        "mean_9model_roc_auc": 0.9133,
+    },
+    {
+        "imputer": "IterativeImputer (BayesianRidge)",
+        "mae_mg_dl": 44.13,
+        "rmse_mg_dl": 59.68,
+        "imputed_std_mg_dl": 3.50,
+        "corr_with_true_cholesterol": 0.0076,
+        "mean_9model_roc_auc": 0.9133,
+    },
+    {
+        "imputer": "SimpleImputer (strategy='median')",
+        "mae_mg_dl": 44.00,
+        "rmse_mg_dl": 60.26,
+        "imputed_std_mg_dl": 1.50,
+        "corr_with_true_cholesterol": -0.0337,
+        "mean_9model_roc_auc": 0.9131,
+    },
+]
+
+
+# Build the 9 candidate estimators matching notebooks/model_experiments.ipynb for reproducible CV benchmarking.
+def build_benchmark_estimators(config: dict | None = None) -> list[tuple[str, BaseEstimator]]:
+    cfg = load_config() if config is None else config
+    return [
+        ("Logistic Regression", LogisticRegression(max_iter=1000, random_state=42)),
+        ("SVM (RBF)", CalibratedClassifierCV(SVC(kernel="rbf", random_state=42), ensemble=False)),
+        (
+            "Random Forest",
+            RandomForestClassifier(
+                n_estimators=300, max_depth=8, min_samples_leaf=3, random_state=42, n_jobs=1
+            ),
+        ),
+        ("XGBoost", XGBClassifier(**cfg["model"]["params"])),
+        ("KNN", KNeighborsClassifier(n_neighbors=15, weights="distance", n_jobs=1)),
+        ("K-Means", KMeansClassifier(n_init=10, random_state=42)),
+        ("E-Means", EMeansClassifier(nepochs=5, random_state=42)),
+        (
+            "MLP (1 Layer)",
+            MLPClassifier(hidden_layer_sizes=(32,), alpha=1.0, max_iter=1000, random_state=42),
+        ),
+        (
+            "MLP (2 Layers)",
+            MLPClassifier(hidden_layer_sizes=(32, 16), alpha=2.0, max_iter=1000, random_state=42),
+        ),
+    ]
+
+
+# Evaluate all 9 candidate models on 5-fold OOF CV, capture XGBoost OOF probabilities, and export JSON.
+def export_cv_benchmark(
+    *,
+    data_dir: str | Path = PROCESSED_DIR,
+    config_path: str | Path = CONFIG_PATH,
+    output_path: str | Path | None = DEFAULT_BENCHMARK_PATH,
+) -> dict:
+    cfg = load_config(config_path)
+    prep_cfg = cfg["preprocessing"]
+    X_train, y_train, cv_split = load_processed_data(data_dir)
+
+    results = []
+    xgb_oof_prob: list[float] = []
+    for name, est in build_benchmark_estimators(cfg):
+        prep = build_preprocessor(
+            n_neighbors=prep_cfg["imputer_n_neighbors"],
+            weights=prep_cfg["imputer_weights"],
+        )
+        metrics = run_cv_experiment(
+            est,
+            X_train,
+            y_train,
+            cv_split,
+            model_name=name,
+            preprocessor=prep,
+            plot=False,
+        )
+        results.append(metrics)
+
+        if name == cfg["model"]["name"]:
+            xgb_pipe = make_pipeline(
+                build_preprocessor(
+                    n_neighbors=prep_cfg["imputer_n_neighbors"],
+                    weights=prep_cfg["imputer_weights"],
+                ),
+                XGBClassifier(**cfg["model"]["params"]),
+            )
+            oof = cross_val_predict(xgb_pipe, X_train, y_train, cv=cv_split, method="predict_proba")[
+                :, 1
+            ]
+            xgb_oof_prob = [float(p) for p in oof]
+
+    ranked_df = rank_experiments(results).reset_index()
+    payload = {
+        "n_train": int(len(X_train)),
+        "n_positive": int(y_train.sum()),
+        "default_threshold": float(cfg["model"]["threshold"]),
+        "leaderboard": ranked_df.to_dict(orient="records"),
+        "imputer_ablation": IMPUTER_ABLATION_RESULTS,
+        "xgb_oof_prob": xgb_oof_prob,
+    }
+
+    if output_path is not None:
+        out = Path(output_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with open(out, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2)
+
+    return payload
+
+
+if __name__ == "__main__":
+    if not (PROCESSED_DIR / "train.csv").exists():
+        raw_df = clean_raw_data(RAW_DATA_PATH)
+        split_and_save_data(raw_df, output_dir=PROCESSED_DIR)
+
+    X_tr, y_tr, _ = load_processed_data(PROCESSED_DIR)
+    bundle = train_and_save_final_model(X_tr, y_tr)
+    bench = export_cv_benchmark()
+    print(
+        f"Saved model bundle ({bundle['model_name']}, thr={bundle['threshold']:.2f}) "
+        f"and CV benchmark ({len(bench['leaderboard'])} models, n_train={bench['n_train']})."
+    )
