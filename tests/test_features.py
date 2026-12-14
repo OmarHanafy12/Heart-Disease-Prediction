@@ -10,7 +10,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.data import CONTINUOUS_COLS, load_processed_data
-from src.features import build_preprocessor
+from src.features import ENGINEERED_CONT_COLS, ClinicalFeatureEngineer, build_preprocessor
 
 
 def _make_toy_features() -> pd.DataFrame:
@@ -32,85 +32,65 @@ def _make_toy_features() -> pd.DataFrame:
     )
 
 
-def _to_dense(matrix) -> np.ndarray:
-    return matrix.toarray() if hasattr(matrix, "toarray") else np.asarray(matrix, dtype=float)
-
-
-def test_scaled_and_rf_preprocessors_impute_nans():
+def test_clinical_feature_engineer_transforms():
     X = _make_toy_features()
+    eng = ClinicalFeatureEngineer().fit_transform(X)
 
-    for mode in ("scaled", "rf"):
-        Xt_with = _to_dense(build_preprocessor(mode, use_cholesterol=True).fit_transform(X))
-        Xt_without = _to_dense(build_preprocessor(mode, use_cholesterol=False).fit_transform(X))
-
-        assert not np.isnan(Xt_with).any()
-        assert not np.isnan(Xt_without).any()
-        assert Xt_with.shape[1] == Xt_without.shape[1] + 1
+    assert np.allclose(eng["HR_ratio"], X["MaxHR"] / (220.0 - X["Age"]))
+    assert eng["Oldpeak"].tolist() == [0.0, 1.5, 0.0, 2.0]
+    assert eng["Oldpeak_pos"].tolist() == [0, 1, 0, 1]
+    assert X["Oldpeak"].iloc[2] == -0.5  # input DataFrame not mutated
 
 
-def test_xgb_preprocessor_preserves_nans_and_dense_output():
+def test_knn_preprocessor_imputes_nans_and_outputs_dense():
     X = _make_toy_features()
-    Xt = build_preprocessor("xgb", use_cholesterol=True).fit_transform(X)
+    Xt_with = build_preprocessor(use_cholesterol=True).fit_transform(X)
+    Xt_without = build_preprocessor(use_cholesterol=False).fit_transform(X)
 
-    assert isinstance(Xt, np.ndarray)
-    assert np.isnan(Xt).sum() == 3
+    assert isinstance(Xt_with, np.ndarray)
+    assert isinstance(Xt_without, np.ndarray)
+    assert not np.isnan(Xt_with).any()
+    assert not np.isnan(Xt_without).any()
+    assert Xt_with.shape[1] == Xt_without.shape[1] + 1
+
+    chol_col = CONTINUOUS_COLS.index("Cholesterol")
+    assert not np.isclose(Xt_with[1, chol_col], Xt_with[3, chol_col])
 
 
-def test_unknown_categories_and_invalid_mode():
+def test_unknown_categories_handled():
     X = _make_toy_features()
-    prep = build_preprocessor("scaled").fit(X)
+    prep = build_preprocessor().fit(X)
 
     unseen = X.iloc[[0]].assign(ChestPainType="UNKNOWN_TYPE")
-    transformed = _to_dense(prep.transform(unseen))
+    transformed = prep.transform(unseen)
     assert transformed.shape[0] == 1 and not np.isnan(transformed).any()
-
-    try:
-        build_preprocessor("invalid_mode")
-    except ValueError as exc:
-        assert "Unknown preprocessor mode" in str(exc)
-    else:
-        raise AssertionError("Expected ValueError for invalid preprocessor mode.")
 
 
 def run_demo(show_plots: bool = True):
     print("1. Running unit checks...")
-    test_scaled_and_rf_preprocessors_impute_nans()
-    test_xgb_preprocessor_preserves_nans_and_dense_output()
-    test_unknown_categories_and_invalid_mode()
+    test_clinical_feature_engineer_transforms()
+    test_knn_preprocessor_imputes_nans_and_outputs_dense()
+    test_unknown_categories_handled()
     print("   All unit checks passed!\n")
 
-    print("2. Inspecting preprocessor outputs on data/processed/train.csv...")
+    print("2. Inspecting domain-engineered + KNNImputer output on data/processed/train.csv...")
     X_train, _, _ = load_processed_data()
+    prep = build_preprocessor()
+    Xt = prep.fit_transform(X_train)
 
-    rows = []
-    for mode in ("scaled", "rf", "xgb"):
-        for use_chol in (True, False):
-            prep = build_preprocessor(mode, use_cholesterol=use_chol)
-            Xt = _to_dense(prep.fit_transform(X_train))
-            rows.append(
-                {
-                    "mode": mode,
-                    "use_cholesterol": use_chol,
-                    "n_samples": Xt.shape[0],
-                    "n_features": Xt.shape[1],
-                    "nan_count": int(np.isnan(Xt).sum()),
-                }
-            )
+    print(
+        f"   Input shape: {X_train.shape} -> Transformed shape: {Xt.shape} | Remaining NaNs: {int(np.isnan(Xt).sum())}"
+    )
 
-    summary_df = pd.DataFrame(rows)
-    print("\n=== Preprocessor Variants Summary ===")
-    print(summary_df.to_string(index=False))
-
-    scaled_prep = build_preprocessor("scaled", use_cholesterol=True)
-    Xt_scaled = _to_dense(scaled_prep.fit_transform(X_train))[:, : len(CONTINUOUS_COLS)]
-
+    all_cont = CONTINUOUS_COLS + ENGINEERED_CONT_COLS
+    Xt_cont = Xt[:, : len(all_cont)]
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.2), layout="constrained")
     X_train[CONTINUOUS_COLS].boxplot(ax=axes[0])
     axes[0].set_title("Raw Continuous Features (X_train)")
     axes[0].tick_params(axis="x", rotation=20)
 
-    pd.DataFrame(Xt_scaled, columns=CONTINUOUS_COLS).boxplot(ax=axes[1])
-    axes[1].set_title("After Median Impute + RobustScaler")
+    pd.DataFrame(Xt_cont, columns=all_cont).boxplot(ax=axes[1])
+    axes[1].set_title("Engineered + RobustScaler + KNNImputer (k=19)")
     axes[1].tick_params(axis="x", rotation=20)
 
     if show_plots:

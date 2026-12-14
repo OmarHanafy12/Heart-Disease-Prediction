@@ -75,3 +75,13 @@ def load_processed_data(
     y_train = train_df[target_col]
     cv_split = PredefinedSplit(test_fold=cv_folds["fold"].to_numpy())
     return X_train, y_train, cv_split
+
+
+# Load the holdout test features and target labels for final model evaluation.
+def load_test_data(
+    data_dir: str | Path = PROCESSED_DIR,
+    *,
+    target_col: str = TARGET_COL,
+) -> tuple[pd.DataFrame, pd.Series]:
+    test_df = pd.read_csv(Path(data_dir) / "test.csv")
+    return test_df.drop(columns=[target_col]), test_df[target_col]

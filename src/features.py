@@ -1,46 +1,57 @@
+import pandas as pd
+from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.compose import ColumnTransformer
-from sklearn.impute import SimpleImputer
-from sklearn.pipeline import make_pipeline
+from sklearn.impute import KNNImputer, SimpleImputer
+from sklearn.pipeline import Pipeline, make_pipeline
 from sklearn.preprocessing import OneHotEncoder, RobustScaler
 
 from src.data import BINARY_COLS, CATEGORICAL_COLS, CONTINUOUS_COLS
 
+ENGINEERED_CONT_COLS = ["HR_ratio"]
+ENGINEERED_BIN_COLS = ["Oldpeak_pos"]
 
-# Build a ColumnTransformer for scaled (linear/SVM/KNN), Random Forest, or XGBoost models.
+
+# Stateless clinical domain feature transformer: chronotropic HR ratio and non-negative Oldpeak decomposition.
+class ClinicalFeatureEngineer(TransformerMixin, BaseEstimator):
+    def fit(self, X, y=None):
+        return self
+
+    def transform(self, X: pd.DataFrame) -> pd.DataFrame:
+        df = X.copy()
+        df["HR_ratio"] = df["MaxHR"] / (220.0 - df["Age"])
+        df["Oldpeak_pos"] = (df["Oldpeak"] > 0).astype(int)
+        df["Oldpeak"] = df["Oldpeak"].clip(lower=0.0)
+        return df
+
+
+# Build a unified preprocessing pipeline: domain features -> RobustScaler + OneHotEncoder -> distance-weighted KNNImputer.
 def build_preprocessor(
-    mode: str = "scaled",
     *,
+    n_neighbors: int = 19,
+    weights: str = "distance",
     use_cholesterol: bool = True,
-) -> ColumnTransformer:
-    cont_cols = (
+) -> Pipeline:
+    base_cont = (
         CONTINUOUS_COLS
         if use_cholesterol
         else [c for c in CONTINUOUS_COLS if c != "Cholesterol"]
     )
-    ohe = OneHotEncoder(handle_unknown="ignore")
+    cont_cols = base_cont + ENGINEERED_CONT_COLS
+    bin_cols = BINARY_COLS + ENGINEERED_BIN_COLS
 
-    if mode == "xgb":
-        return ColumnTransformer(
-            [
-                ("numeric", "passthrough", cont_cols + BINARY_COLS),
-                ("categorical", ohe, CATEGORICAL_COLS),
-            ],
-            sparse_threshold=0.0,
-        )
-
-    if mode == "scaled":
-        cont_step = make_pipeline(SimpleImputer(strategy="median"), RobustScaler())
-    elif mode == "rf":
-        cont_step = SimpleImputer(strategy="median")
-    else:
-        raise ValueError(
-            f"Unknown preprocessor mode: {mode!r}. Expected 'scaled', 'rf', or 'xgb'."
-        )
-
-    return ColumnTransformer(
+    encoder = ColumnTransformer(
         [
-            ("continuous", cont_step, cont_cols),
-            ("binary", SimpleImputer(strategy="most_frequent"), BINARY_COLS),
-            ("categorical", ohe, CATEGORICAL_COLS),
+            ("continuous", RobustScaler(), cont_cols),
+            ("binary", SimpleImputer(strategy="most_frequent"), bin_cols),
+            (
+                "categorical",
+                OneHotEncoder(handle_unknown="ignore", sparse_output=False),
+                CATEGORICAL_COLS,
+            ),
         ]
+    )
+    return make_pipeline(
+        ClinicalFeatureEngineer(),
+        encoder,
+        KNNImputer(n_neighbors=n_neighbors, weights=weights),
     )

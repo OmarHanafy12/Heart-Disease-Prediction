@@ -15,7 +15,12 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from src.data import load_processed_data
 from src.features import build_preprocessor
-from src.train import rank_experiments, run_cv_experiment
+from src.train import (
+    EMeansClassifier,
+    KMeansClassifier,
+    rank_experiments,
+    run_cv_experiment,
+)
 
 
 def _make_toy_xy(n_rows: int = 40) -> tuple[pd.DataFrame, pd.Series]:
@@ -44,13 +49,12 @@ def test_run_cv_experiment_modes_and_custom_preprocessor():
     X, y = _make_toy_xy(40)
     cv = StratifiedKFold(n_splits=4, shuffle=True, random_state=42)
 
-    m_scaled = run_cv_experiment(
+    m_default = run_cv_experiment(
         LogisticRegression(max_iter=500, random_state=42),
         X,
         y,
         cv,
         model_name="ToyLR",
-        preprocessor="scaled",
         plot=False,
     )
     m_custom = run_cv_experiment(
@@ -59,11 +63,11 @@ def test_run_cv_experiment_modes_and_custom_preprocessor():
         y,
         cv,
         model_name="ToyRF",
-        preprocessor=build_preprocessor("rf", use_cholesterol=False),
+        preprocessor=build_preprocessor(n_neighbors=5, use_cholesterol=False),
         plot=False,
     )
 
-    for m in (m_scaled, m_custom):
+    for m in (m_default, m_custom):
         assert 0.0 <= m["roc_auc"] <= 1.0
         assert isinstance(m["fold_auc_mean"], float)
         assert isinstance(m["fold_auc_std"], float)
@@ -83,36 +87,68 @@ def test_rank_experiments_list_and_dict_inputs():
     assert ranked_from_list.equals(ranked_from_dict)
 
 
+def test_kmeans_and_emeans_classifiers():
+    from sklearn.base import clone, is_classifier
+
+    rng = np.random.default_rng(7)
+    X_neg = rng.normal(loc=-3.0, scale=0.4, size=(30, 4))
+    X_pos = rng.normal(loc=3.0, scale=0.4, size=(30, 4))
+    X_sep = np.vstack([X_neg, X_pos])
+    y_sep = np.array([0] * 30 + [1] * 30)
+
+    for clf in (KMeansClassifier(random_state=42), EMeansClassifier(nepochs=5, random_state=42)):
+        assert is_classifier(clf)
+        fitted = clone(clf).fit(X_sep, y_sep)
+        probs = fitted.predict_proba(X_sep)
+        preds = fitted.predict(X_sep)
+
+        assert probs.shape == (60, 2)
+        assert np.allclose(probs.sum(axis=1), 1.0)
+        assert np.all((probs >= 0.0) & (probs <= 1.0))
+        assert np.array_equal(preds, (probs[:, 1] >= 0.5).astype(int))
+        assert np.array_equal(preds, y_sep)
+
+    X, y = _make_toy_xy(40)
+    cv = StratifiedKFold(n_splits=4, shuffle=True, random_state=42)
+    m_km = run_cv_experiment(
+        KMeansClassifier(random_state=42), X, y, cv, model_name="ToyKMeans", plot=False
+    )
+    m_em = run_cv_experiment(
+        EMeansClassifier(nepochs=5, random_state=42), X, y, cv, model_name="ToyEMeans", plot=False
+    )
+    ranked = rank_experiments([m_km, m_em])
+    assert set(ranked.index) == {"ToyKMeans", "ToyEMeans"}
+
+
 def run_demo(show_plots: bool = True):
     print("1. Running unit checks...")
     test_run_cv_experiment_modes_and_custom_preprocessor()
     test_rank_experiments_list_and_dict_inputs()
+    test_kmeans_and_emeans_classifiers()
     print("   All unit checks passed!\n")
 
     print("2. Running sample 5-fold CV experiments on data/processed/train.csv...")
     X_train, y_train, cv_split = load_processed_data()
 
     specs = [
-        ("Logistic Regression", LogisticRegression(max_iter=1000, random_state=42), "scaled", "Blues"),
-        ("Random Forest", RandomForestClassifier(n_estimators=100, max_depth=8, random_state=42), "rf", "Greens"),
+        ("Logistic Regression", LogisticRegression(max_iter=1000, random_state=42), "Blues"),
+        ("Random Forest", RandomForestClassifier(n_estimators=100, max_depth=8, random_state=42), "Greens"),
         (
             "XGBoost",
             XGBClassifier(n_estimators=100, learning_rate=0.05, max_depth=3, eval_metric="logloss", random_state=42, n_jobs=1),
-            "xgb",
             "Oranges",
         ),
     ]
 
     fig, axes = plt.subplots(1, 3, figsize=(15, 4.5), layout="constrained")
     results = []
-    for ax, (name, est, prep_mode, cmap) in zip(axes, specs):
+    for ax, (name, est, cmap) in zip(axes, specs):
         metrics = run_cv_experiment(
             est,
             X_train,
             y_train,
             cv_split,
             model_name=name,
-            preprocessor=prep_mode,
             cmap=cmap,
             ax=ax,
         )
